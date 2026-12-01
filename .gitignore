@@ -1,0 +1,3 @@
+dist-newstyle/
+.lake/
+/spec/lake-manifest.json

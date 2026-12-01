@@ -1,0 +1,71 @@
+cabal-version:      3.0
+name:               blindly4
+version:            1.0.0
+synopsis:           Stateless accessibility CLI that lets an AI agent see and act in native apps like a blind user would
+build-type:         Simple
+license:            LicenseRef-Blindly4
+license-file:       license/LICENSE.md
+extra-doc-files:
+  README.md
+  license/*.md
+
+common shared
+  default-language:   GHC2021
+  default-extensions: OverloadedStrings, LambdaCase
+  ghc-options:        -Wall
+  build-depends:      base >=4.16 && <5, text, bytestring, containers, transformers
+
+executable blindly4
+  import:           shared
+  hs-source-dirs:   src
+  main-is:          Main.hs
+  ghc-options:      -threaded
+  other-modules:
+    Core
+    Core.Types
+    Core.Failure
+    Core.Command
+    Desktop
+    Desktop.Raw
+    Core.Guard
+    Core.Walk
+    Core.Gate
+    Core.Act
+    Core.Run
+    Cli.Render
+    Cli.Parse
+    Platform
+  if os(darwin)
+    hs-source-dirs: platform/macos
+    default-extensions: PatternSynonyms
+    other-modules:
+      FFI
+      CF
+      AX
+      Input
+      Clipboard
+      System
+    frameworks:     ApplicationServices CoreFoundation AppKit Carbon
+    ld-options:     -Wl,-u,_NSAppKitVersionNumber
+  else
+    if os(linux)
+      hs-source-dirs: platform/linux
+      other-modules:
+        FFI
+        Atspi
+        X11
+        System
+      pkgconfig-depends: atspi-2, glib-2.0, gio-2.0, x11, xtst
+    else
+      if os(windows) && arch(x86_64)
+        hs-source-dirs: platform/windows
+        other-modules:
+          FFI
+          Uia
+          Input
+          Clipboard
+          System
+        build-depends: Win32
+        extra-libraries: ole32, oleaut32, user32, kernel32, gdi32, advapi32, dwmapi, normaliz
+      else
+        buildable:    False

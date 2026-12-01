@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Blindly4 acceptance stand</title>
+  <style>
+    body { margin: 0; font: 18px system-ui; }
+    main { box-sizing: border-box; min-height: 100vh; padding: 1rem; display: grid; place-content: center; }
+    label { display: grid; margin-block: .5rem; }
+    input, textarea, button { font: inherit; }
+    [role="list"] { margin-top: 1rem; padding: .25rem 1.5rem; }
+  </style>
+</head>
+<body>
+<main id="pointer-probe" role="group" aria-label="Stand pointer probe">
+  <label>Draft <input id="draft-field" type="text" value="Fixture Draft Seed" autocomplete="off"></label>
+  <label>Secondary <input id="secondary-field" type="text" autocomplete="off"></label>
+  <label>Multiline <textarea id="multiline-field" rows="2"></textarea></label>
+  <label>Password <input id="password-field" type="password" value="Blindly4-Fake-Secret-7291" autocomplete="off"></label>
+  <button id="send-button" type="button" aria-label="Send test draft" aria-describedby="send-description">Send</button>
+  <span id="send-description" hidden>Commit the test draft</span>
+  <output id="press-count">Presses: 0</output>
+  <div id="inside-list" role="list" aria-label="Inside list">
+    <div id="inside-item" role="listitem" aria-label="Scope Match Inside">Scope Match Inside</div>
+    <div id="inside-other" role="listitem" aria-label="Different Inside">Different Inside</div>
+  </div>
+  <div id="outside-list" role="list" aria-label="Outside list">
+    <div id="outside-item" role="listitem" aria-label="Scope Match Outside">Scope Match Outside</div>
+  </div>
+  <div aria-hidden="true" style="height: 25vh"></div>
+</main>
+<script>
+  const draft = document.getElementById("draft-field");
+  const secondary = document.getElementById("secondary-field");
+  const multiline = document.getElementById("multiline-field");
+  const password = document.getElementById("password-field");
+  const counter = document.getElementById("press-count");
+  let mode = "normal";
+  let focusShiftAt = null;
+  let tick = 0;
+  let presses = 0;
+  let clicks = 0;
+  let focusedDraftClicks = 0;
+  let secondaryClicks = 0;
+  let moves = 0;
+  let downs = 0;
+  let wheels = 0;
+  let wheelX = 0;
+  let wheelY = 0;
+  let keyDowns = 0;
+  let multilineTypingKeys = 0;
+  let pastes = 0;
+  let backgroundWrites = 0;
+
+  function signal(path) {
+    const request = new XMLHttpRequest();
+    request.open("POST", path, false);
+    request.send();
+    if (request.status !== 200) throw new Error(path + " failed");
+  }
+
+  function pasteOnly() {
+    return mode === "paste" || mode === "foreign-paste";
+  }
+
+  draft.addEventListener("beforeinput", event => {
+    if (pasteOnly() && event.inputType.startsWith("insert")) event.preventDefault();
+  });
+
+  draft.addEventListener("input", event => {
+    if (pasteOnly()) draft.value = "";
+    if (mode === "shift-focus" && focusShiftAt === null &&
+        event.inputType === "insertText" && draft.value.length >= 3) {
+      focusShiftAt = draft.value;
+      secondary.focus();
+    }
+  });
+
+  document.addEventListener("paste", () => { pastes += 1; }, true);
+
+  draft.addEventListener("paste", event => {
+    if (!pasteOnly()) return;
+    event.preventDefault();
+    const text = event.clipboardData.getData("text/plain");
+    signal("/paste");
+    draft.setRangeText(text, draft.selectionStart, draft.selectionEnd, "end");
+  });
+
+  secondary.addEventListener("input", () => {
+    if (!document.hasFocus() && secondary.value) backgroundWrites += 1;
+  });
+
+  document.getElementById("send-button").addEventListener("click", () => {
+    presses += 1;
+    counter.textContent = "Presses: " + presses;
+  });
+
+  document.addEventListener("click", event => {
+    clicks += 1;
+    if (event.target === draft && document.activeElement === draft) focusedDraftClicks += 1;
+    if (event.target === secondary) secondaryClicks += 1;
+  });
+  document.addEventListener("pointermove", () => { moves += 1; });
+  document.addEventListener("pointerdown", () => { downs += 1; });
+  document.addEventListener("wheel", event => {
+    wheels += 1;
+    wheelX = event.screenX;
+    wheelY = event.screenY;
+  });
+  document.addEventListener("keydown", event => {
+    keyDowns += 1;
+    if (event.target === multiline && !event.metaKey && !event.ctrlKey && !event.altKey &&
+        (event.key === "Enter" || event.key === "Unidentified" || event.key.length === 1)) {
+      multilineTypingKeys += 1;
+    }
+  });
+
+  let reporting = Promise.resolve();
+  let connected = false;
+
+  function publish(ticket = null) {
+    const body = JSON.stringify({
+      tick: ++tick, ticket, mode, draft: draft.value, secondary: secondary.value,
+      multiline: multiline.value, presses, clicks, focusedDraftClicks, secondaryClicks,
+      moves, downs, wheels, wheelX, wheelY, keyDowns,
+      multilineTypingKeys, pastes, backgroundWrites,
+      passwordUnchanged: password.value === password.defaultValue,
+      active: document.activeElement?.id ?? "", focusShiftAt
+    });
+    reporting = reporting.then(async () => {
+      const response = await fetch("/state", { method: "POST", body });
+      if (!response.ok) throw new Error("state report failed");
+    });
+    return reporting;
+  }
+
+  async function reportFailure(error) {
+    const response = await fetch("/failure", { method: "POST", body: String(error) });
+    if (!response.ok) throw error;
+  }
+
+  let updateQueued = false;
+  function reportChange() {
+    if (!connected || updateQueued) return;
+    updateQueued = true;
+    queueMicrotask(() => {
+      updateQueued = false;
+      publish().catch(reportFailure);
+    });
+  }
+
+  for (const event of ["focusin", "focusout", "click", "input", "paste", "pointermove",
+                       "pointerdown", "wheel", "keydown"]) {
+    document.addEventListener(event, reportChange);
+  }
+
+  async function connect() {
+    await publish();
+    connected = true;
+    for (;;) {
+      const response = await fetch("/snapshot", { cache: "no-store" });
+      if (response.status === 410) return;
+      if (!response.ok) throw new Error("snapshot request failed");
+      const request = await response.json();
+      if (request.mode === "shift-focus" && mode !== request.mode) focusShiftAt = null;
+      mode = request.mode;
+      await publish(request.ticket);
+    }
+  }
+
+  window.addEventListener("load", () => connect().catch(reportFailure), { once: true });
+</script>
+</body>
+</html>
