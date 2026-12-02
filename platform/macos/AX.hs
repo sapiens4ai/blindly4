@@ -140,12 +140,14 @@ roleInfo node = do
           malformed = isJust subroleRef && isNothing subrole
       pure (role, secure || role == Just textField && malformed)
 
-textField, secureTextField, appRole, roleAttribute, valueAttribute, focusedAttribute :: Text
+textField, secureTextField, staticText, appRole, roleAttribute, valueAttribute, placeholderAttribute, focusedAttribute :: Text
 textField = "AXTextField"
 secureTextField = "AXSecureTextField"
+staticText = "AXStaticText"
 appRole = "AXApplication"
 roleAttribute = "AXRole"
 valueAttribute = "AXValue"
+placeholderAttribute = "AXPlaceholderValue"
 focusedAttribute = "AXFocused"
 
 children :: Ref -> Blind [Ref]
@@ -189,8 +191,12 @@ props element = do
       writable
         | isRoot element || secret || kind /= TextInput = pure False
         | otherwise = settable node
-  Props kind roleName <$> readText (field Title) <*> readText (field Description)
-    <*> readIdentifier (field Identifier) (field DOMIdentifier) <*> readValue secret (field DisplayValue)
+  shown <- readValue secret (field DisplayValue)
+  hint <- placeholder role (field EditableAncestor) shown
+  described <- readText (field Description)
+  let (value, description) = maybe (shown, described) (\text -> (NoValue, Just text)) hint
+  Props kind roleName <$> readText (field Title) <*> pure description
+    <*> readIdentifier (field Identifier) (field DOMIdentifier) <*> pure value
     <*> flag True (field Enabled) <*> flag False (field Focused) <*> flag False (field Selected)
     <*> writable <*> liftIO (frame (field Position) (field Size)) <*> actionNames node
   where
@@ -201,7 +207,21 @@ props element = do
     frame position size = liftA2 toRect <$> readAXPair 1 position <*> readAXPair 2 size
     toRect (x, y) (width, height) = Rect x y width height
 
-data BatchField = Title | Description | Identifier | DOMIdentifier | Enabled | Focused | Selected | Position | Size | DisplayValue
+placeholder :: Maybe Text -> Ref -> ElementValue -> Blind (Maybe Text)
+placeholder role ancestorRef = \case
+  Value text | role == Just staticText -> do
+    ancestor <- liftIO (readTyped axUIElementGetTypeID ancestorRef (pure . Just))
+    maybe (pure Nothing) (hinted text) ancestor
+  _ -> pure Nothing
+  where
+    hinted text ancestor = do
+      content <- discoveryText ancestor valueAttribute
+      hint <- discoveryText ancestor placeholderAttribute
+      pure (if content == Just Text.empty && hint == Just text then hint else Nothing)
+    discoveryText node name = discoveryAttribute node name >>= liftIO . maybe (pure Nothing) readString . snd
+
+data BatchField = Title | Description | Identifier | DOMIdentifier | Enabled | Focused | Selected | Position | Size
+  | EditableAncestor | DisplayValue
   deriving (Eq)
 
 propBatch :: Ref -> Bool -> Blind (BatchField -> Ref)
@@ -215,7 +235,8 @@ propBatch node includeValue = do
   where
     attributes = [("AXTitle", Title), ("AXDescription", Description), ("AXIdentifier", Identifier)
                  , ("AXDOMIdentifier", DOMIdentifier), ("AXEnabled", Enabled), (focusedAttribute, Focused)
-                 , ("AXSelected", Selected), ("AXPosition", Position), ("AXSize", Size)]
+                 , ("AXSelected", Selected), ("AXPosition", Position), ("AXSize", Size)
+                 , ("AXEditableAncestor", EditableAncestor)]
                  ++ [(valueAttribute, DisplayValue) | includeValue]
 
 checkProperty :: Ref -> Blind ()

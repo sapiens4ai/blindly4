@@ -128,6 +128,8 @@ foreign import ccall "AXUIElementSetAttributeValue"
   axSetAttributeValue :: Ref -> Ref -> Ref -> IO CInt
 foreign import ccall "AXUIElementPerformAction"
   axPerformAction :: Ref -> Ref -> IO CInt
+foreign import ccall "AXUIElementGetTypeID"
+  axUIElementGetTypeID :: IO CULong
 foreign import ccall "AXValueGetTypeID"
   axValueGetTypeID :: IO CULong
 foreign import ccall "AXValueGetType"
