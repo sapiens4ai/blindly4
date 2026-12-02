@@ -203,9 +203,19 @@ hasFocus (Uia client _) (ElemNode node) = do
     maybe (pure False) (\ref -> (/= 0) <$> output 0 (\out ->
       slot client 3 >>= \f -> callCompare f client ref node out)) (ptrToMaybe actual)
 
-owner :: WinNode -> Blind Pid
-owner (AppNode pid) = pure pid
-owner (ElemNode ref) = scalar 3 ref 30002 >>= except . either (const (Left stale)) Right . mkPid
+owner :: Uia -> (Ref -> IO (Maybe Pid)) -> WinNode -> Blind Pid
+owner _ _ (AppNode pid) = pure pid
+owner (Uia _ walker) rootPid (ElemNode ref) = hosted nodeBudgetMax ref >>= maybe reported pure
+  where
+    reported = scalar 3 ref 30002 >>= except . either (const (Left stale)) Right . mkPid
+    hosted remaining node = do
+      handle <- property node 30020 $ \tag variant ->
+        if tag == 3 then liftIO (peekByteOff variant 8) else pure (0 :: Int32)
+      if handle /= 0 then liftIO (rootPid (intPtrToPtr (fromIntegral handle))) else do
+        parent <- output nullPtr (\out -> vt walker 3 (\f -> call2 f walker node out))
+        case ptrToMaybe parent of
+          Just next | remaining > 0 -> hosted (remaining - 1) next
+          _ -> pure Nothing
 
 rawElement :: WinNode -> ElementEffect -> Blind ()
 rawElement (AppNode _) _ = orRefuse unsupported Nothing

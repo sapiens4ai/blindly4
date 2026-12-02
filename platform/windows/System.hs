@@ -38,6 +38,9 @@ windowPid hwnd = do
     validPid . fromIntegral <$> peek out
   where frameClass = "ApplicationFrameWindow"
 
+rootPid :: Ref -> IO (Maybe Pid)
+rootPid hwnd = ancestor hwnd 2 >>= windowPid
+
 visibleWindows :: Blind [Ref]
 visibleWindows = liftIO $ collect nodeBudgetMax nullPtr []
   where
@@ -84,7 +87,7 @@ foreground = liftIO $ do
   if not normal then pure Nothing else do
     hwnd <- getForegroundWindow
     active <- windowPid hwnd
-    focused <- guiFocus >>= maybe (pure Nothing) windowPid
+    focused <- guiFocus >>= maybe (pure Nothing) rootPid
     pure (if active == focused then active else Nothing)
 
 focusedThread :: Blind DWord
@@ -102,8 +105,7 @@ pidAt :: Point -> Blind (Maybe Pid)
 pidAt point = liftIO $ case pixels point of
   Nothing -> pure Nothing
   Just (x, y) -> do
-    hwnd <- windowAt ((fromIntegral y `shiftL` 32) .|. fromIntegral (fromIntegral x :: DWord))
-    ancestor hwnd 2 >>= windowPid
+    windowAt ((fromIntegral y `shiftL` 32) .|. fromIntegral (fromIntegral x :: DWord)) >>= rootPid
 
 activate :: Uia -> Pid -> Blind ()
 activate uia pid = do
