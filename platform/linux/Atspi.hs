@@ -88,7 +88,14 @@ boundedCount :: CInt -> Blind CInt
 boundedCount count = count <$ ensure (count >= 0 && count <= fromIntegral nodeBudgetMax) stale
 
 owner :: Ref -> Blind Pid
-owner node = atspi (atspiPid node) >>= orRefuse stale . validPid . fromIntegral
+owner = application depthMax
+  where
+    application 0 _ = throwE stale
+    application remaining node = do
+      role <- atspi (atspiRole node)
+      parent <- if role == roleApplication then pure nullPtr else atspi (atspiParent node)
+      if parent == nullPtr then process node else application (remaining - 1) parent
+    process node = atspi (atspiPid node) >>= orRefuse stale . validPid . fromIntegral
 
 name :: Ref -> Blind Text
 name node = fromMaybe Text.empty <$> readString (atspiName node)
@@ -119,8 +126,9 @@ props node = do
   indexed <- actions node
   let secret = role == rolePassword
       kind = if editable && text /= nullPtr then TextInput else OtherKind
+  leaf <- if text == nullPtr || kind == TextInput then pure False else (== 0) <$> childCount node
   value <- if secret then pure Redacted else
-    if kind == TextInput then maybe NoValue Value <$> readString (atspiGetText text 0 (-1))
+    if kind == TextInput || leaf then maybe NoValue Value <$> readString (atspiGetText text 0 (-1))
       else pure NoValue
   enabled <- has stateEnabled
   focused <- has stateFocused
