@@ -38,8 +38,12 @@ options prints its usage line. Find the app PID with `apps`, read the UI with
 blindly4 apps
 blindly4 find --pid PID --role textfield
 blindly4 input --pid PID --path DRAFT --text TEXT
+blindly4 input --pid PID --path DRAFT --text-file FILE
 blindly4 press --pid PID --path SEND --expect-description Send --require-value-path DRAFT --require-value TEXT
 ```
+
+`input` and `type` take exactly one of `--text` or `--text-file`. The file is
+read as UTF-8, so text survives launchers that re-encode arguments.
 
 Observation prints a compact outline, one element per line:
 `<path> <role> "<title>" desc= value= id= [flags] {actions} @x,y,w,h`.

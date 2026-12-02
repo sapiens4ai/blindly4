@@ -19,7 +19,8 @@ private structure Command where
 
 private def pid : OptionSpec := ⟨"--pid", some "PID", .required⟩
 private def path : OptionSpec := ⟨"--path", some "P", .required⟩
-private def text : OptionSpec := ⟨"--text", some "T", .required⟩
+private def text : OptionSpec := ⟨"--text", some "T", .optional⟩
+private def textFile : OptionSpec := ⟨"--text-file", some "F", .optional⟩
 private def observationCommands : List Command := [
   ⟨"schema", "read-only", []⟩,
   ⟨"request-permission", "ui-mutation", []⟩,
@@ -46,8 +47,8 @@ private def actionCommands : List Command := [
   ⟨"focus", "ui-mutation", [pid, path]⟩,
   ⟨"show-menu", "ui-mutation", [pid, path]⟩,
   ⟨"scroll-to", "ui-mutation", [pid, path]⟩,
-  ⟨"input", "ui-mutation", [pid, path, text]⟩,
-  ⟨"type", "ui-mutation", [pid, text]⟩,
+  ⟨"input", "ui-mutation", [pid, path, text, textFile]⟩,
+  ⟨"type", "ui-mutation", [pid, text, textFile]⟩,
   ⟨"key", "external-commit", [
     pid, ⟨"--key", some "K", .required⟩, ⟨"--target-path", some "P", .optional⟩,
     ⟨"--require-value", some "T", .optional⟩
@@ -229,14 +230,70 @@ private def textValues (bin : System.FilePath) : List Test :=
   valueCases bin ["type", "--text"] plain [] ++
   valueCases bin ["input", "--path", "999999.999999", "--text"] (plain ++ ["\n", "\r", "\r\n"]) []
 
+private def controlCodes : List Nat :=
+  (List.range 31).map (· + 1) ++ (List.range 33).map (· + 127)
+
 private def textControls (bin : System.FilePath) : List Test :=
-  let controls := (List.range 31).map (· + 1) ++ (List.range 33).map (· + 127)
-  controls.flatMap fun code =>
+  controlCodes.flatMap fun code =>
     let text := "a" ++ String.singleton (Char.ofNat code) ++ "b"
     let typed := usage bin "Reject a control character in type text" ["type", "--pid", "1", "--text", text]
     if code == 10 || code == 13 then [typed]
     else [typed, usage bin "Reject a control character in input text"
       ["input", "--pid", "1", "--path", "999999.999999", "--text", text]]
+
+private def textSources : List (List String) := [
+  ["type", "--pid"],
+  ["input", "--path", "999999.999999", "--pid"]
+]
+
+private def withTextFile (bytes : ByteArray) (action : System.FilePath → IO Unit) : IO Unit :=
+  IO.FS.withTempDir fun directory => do
+    let file := directory / "text.txt"
+    IO.FS.writeBinFile file bytes
+    action file
+
+private def acceptsFile (bin : System.FilePath) (item : String) (bytes : ByteArray) (args : List String) : Test :=
+  ⟨s!"Accept {item} from --text-file: {repr args}", withTextFile bytes fun file => do
+    let out ← invoke bin (args ++ [toString (← IO.Process.getPID), "--text-file", file.toString])
+    check (out.exitCode != 64) s!"valid text file produced usage_error: {out.stdout}"⟩
+
+private def rejectsFile (bin : System.FilePath) (item : String) (bytes : ByteArray) (args : List String) : Test :=
+  ⟨s!"Reject {item} from --text-file: {repr args}", withTextFile bytes fun file =>
+    (usage bin item (args ++ ["1", "--text-file", file.toString])).run⟩
+
+private def textFileSources (bin : System.FilePath) : List Test :=
+  textSources.flatMap fun args =>
+    let nonAscii := "café € ü"
+    [
+      acceptsFile bin "ASCII text" "acceptance".toUTF8 args,
+      acceptsFile bin "empty text" ByteArray.empty args,
+      acceptsFile bin "UTF-8 non-ASCII text" nonAscii.toUTF8 args,
+      rejectsFile bin "invalid UTF-8" ⟨#[0x61, 0xff, 0x62]⟩ args,
+      rejectsFile bin "truncated UTF-8" ⟨#[0x63, 0x61, 0x66, 0xc3]⟩ args,
+      rejectsFile bin "UTF-16 text" ⟨#[0xff, 0xfe, 0x61, 0x00]⟩ args,
+      usage bin "Require --text or --text-file" (args ++ ["1"]),
+      usage bin "Reject a missing text file" (args ++ ["1", "--text-file", "blindly4-missing-text-file.txt"]),
+      ⟨s!"Reject a directory as --text-file: {repr args}", IO.FS.withTempDir fun directory =>
+        (usage bin "Reject a directory as --text-file" (args ++ ["1", "--text-file", directory.toString])).run⟩,
+      ⟨s!"Reject --text with --text-file: {repr args}", withTextFile "acceptance".toUTF8 fun file =>
+        (usage bin "Reject --text with --text-file"
+          (args ++ ["1", "--text", "acceptance", "--text-file", file.toString])).run⟩
+    ]
+
+private def textFileLines (bin : System.FilePath) : List Test :=
+  let input := ["input", "--path", "999999.999999", "--pid"]
+  ["a\nb", "a\rb", "a\r\nb"].flatMap fun text => [
+    acceptsFile bin "a line break" text.toUTF8 input,
+    rejectsFile bin "a line break in type text" text.toUTF8 ["type", "--pid"]
+  ]
+
+private def textFileControls (bin : System.FilePath) : List Test :=
+  controlCodes.flatMap fun code =>
+    let bytes := ("a" ++ String.singleton (Char.ofNat code) ++ "b").toUTF8
+    let typed := rejectsFile bin "a control character in type text" bytes ["type", "--pid"]
+    if code == 10 || code == 13 then [typed]
+    else [typed, rejectsFile bin "a control character in input text" bytes
+      ["input", "--path", "999999.999999", "--pid"]]
 
 private def keyArgs (pid chord : String) : List String :=
   ["key", "--pid", pid, "--key", chord, "--target-path", "999999.999999", "--require-value", "acceptance"]
@@ -281,6 +338,7 @@ def tests (bin : System.FilePath) : List Test :=
   removedSyntax bin ++ commands.flatMap (parserTests bin) ++
   invalidOptions.map (usage bin "Reject invalid or unpaired options") ++
   numericValues bin ++ pathValues bin ++ draftValues bin ++ directionValues bin ++
-  textValues bin ++ textControls bin ++ keyTests bin
+  textValues bin ++ textControls bin ++ textFileSources bin ++ textFileLines bin ++
+  textFileControls bin ++ keyTests bin
 
 end Tests.Cli

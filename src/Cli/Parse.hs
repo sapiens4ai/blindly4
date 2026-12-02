@@ -11,13 +11,17 @@ module Cli.Parse
   , Risk (..)
   ) where
 
+import Control.Exception (IOException, try)
 import Control.Monad ((>=>))
+import Control.Monad.Trans.Except (ExceptT (ExceptT), except, runExceptT, withExceptT)
 import Data.Bifunctor (first)
+import qualified Data.ByteString as ByteString
 import Data.Char (isControl)
 import Data.List (find)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import qualified Data.Text as Text
+import Data.Text.Encoding (decodeUtf8')
 import Text.Read (readMaybe)
 
 import Core
@@ -30,11 +34,13 @@ data Risk = ReadOnly | UiMutation | ExternalCommit
 
 data OptDoc = OptDoc {docName :: OptName, docArg :: Maybe ArgLabel, docRequired :: Bool}
 
-newtype Parser a = Parser ([OptDoc], Map Text Text -> Either Text a)
+data TextSource = InlineText Text | TextFile FilePath
+
+newtype Parser a = Parser ([OptDoc], Map Text Text -> ExceptT Text IO a)
   deriving (Functor)
 
 instance Applicative Parser where
-  pure value = Parser ([], const (Right value))
+  pure value = Parser ([], const (pure value))
   Parser (leftDocs, parseLeft) <*> Parser (rightDocs, parseRight) =
     Parser (leftDocs ++ rightDocs, \options -> parseLeft options <*> parseRight options)
 
@@ -47,20 +53,23 @@ req name arg readValue = check required (Parser (map markRequired docs, parse))
 
 opt :: OptName -> ArgLabel -> (Text -> Either Text a) -> Parser (Maybe a)
 opt name arg readValue = Parser ([OptDoc name (Just arg) False], parse)
-  where parse = traverse (readOption name readValue) . Map.lookup (optNameText name)
+  where parse = except . traverse (readOption name readValue) . Map.lookup (optNameText name)
 
 def :: OptName -> ArgLabel -> a -> (a -> Text) -> (Text -> Either Text a) -> Parser a
 def name arg value display readValue =
   maybe value id <$> opt name (ArgLabel (argLabelText arg <> "=" <> display value)) readValue
 
 flag :: OptName -> Parser Bool
-flag name = Parser ([OptDoc name Nothing False], Right . Map.member (optNameText name))
+flag name = Parser ([OptDoc name Nothing False], pure . Map.member (optNameText name))
 
 check :: (a -> Either Text b) -> Parser a -> Parser b
-check validate (Parser (docs, parse)) = Parser (docs, parse >=> validate)
+check validate (Parser (docs, parse)) = Parser (docs, parse >=> except . validate)
 
 readOption :: OptName -> (Text -> Either Text a) -> Text -> Either Text a
-readOption name readValue = first (\message -> "Invalid value for " <> optNameText name <> ": " <> message) . readValue
+readOption name readValue = first (invalidValue name) . readValue
+
+invalidValue :: OptName -> Text -> Text
+invalidValue name message = "Invalid value for " <> optNameText name <> ": " <> message
 
 coordinate :: Text -> Either Text Double
 coordinate value = case readMaybe (Text.unpack value) of
@@ -178,7 +187,25 @@ number :: OptName -> Bound -> Count -> Parser Count
 number name bounds value = def name (ArgLabel "N") value (Text.pack . show . countInt) (decimal >=> mkCount bounds)
 
 text :: (Text -> Either Text a) -> Parser a
-text = req (OptName "--text") (ArgLabel "T")
+text validate = Parser (docs, parse >=> resolve)
+  where
+    inline = OptName "--text"
+    file = OptName "--text-file"
+    Parser (docs, parse) = check exactlyOne
+      ((,) <$> opt inline (ArgLabel "T") (Right . InlineText) <*> opt file (ArgLabel "F") (Right . TextFile . Text.unpack))
+    exactlyOne = \case
+      (Just source, Nothing) -> Right source
+      (Nothing, Just source) -> Right source
+      _ -> Left ("Supply exactly one of " <> optNameText inline <> " or " <> optNameText file)
+    resolve = \case
+      InlineText value -> except (readOption inline validate value)
+      TextFile path -> withExceptT (invalidValue file) (readTextFile path >>= except . validate)
+
+readTextFile :: FilePath -> ExceptT Text IO Text
+readTextFile path = ExceptT (utf8Text <$> try (ByteString.readFile path))
+  where
+    utf8Text :: Either IOException ByteString.ByteString -> Either Text Text
+    utf8Text = first (const "could not read the file") >=> first (const "expected UTF-8 text") . decodeUtf8'
 
 direction :: Text -> Either Text ScrollDir
 direction name = maybe (Left ("expected one of " <> directionChoices)) Right
@@ -194,16 +221,17 @@ directionText = \case
   ScrollLeft -> "left"
   ScrollRight -> "right"
 
-parseArgs :: [Text] -> Either Failure Command
+parseArgs :: [Text] -> IO (Either Failure Command)
 parseArgs = \case
   [] -> commandHelp "A command is required"
   "--help" : _ -> commandHelp "Choose a command"
   name : args -> maybe (commandHelp ("Unknown command " <> name)) (parseCommand name args . cdParser)
     (find ((== name) . commandNameText . cdName) commands)
   where
-    commandHelp message = Left (Failure UsageError message "blindly4 schema")
+    commandHelp message = pure (Left (Failure UsageError message "blindly4 schema"))
     parseCommand name args (Parser (docs, parse)) =
-      first (\message -> Failure UsageError message (usage name docs)) (collect docs Map.empty args >>= parse)
+      first (\message -> Failure UsageError message (usage name docs))
+        <$> runExceptT (except (collect docs Map.empty args) >>= parse)
     collect _ options [] = Right options
     collect _ _ ("--help" : _) = Left "Specify the command options below"
     collect docs options (name : rest) = case find ((== name) . optNameText . docName) docs of

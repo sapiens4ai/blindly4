@@ -17,7 +17,8 @@ main :: IO ()
 main = do
   hSetEncoding stdout utf8
   args <- map Text.pack <$> getArgs
-  result <- case parseArgs args of
+  parsed <- parseArgs args
+  result <- case parsed of
     Left failure -> pure (Left failure)
     Right Schema -> pure (Right OutSchema)
     Right command -> runBlind (withDesktop (\d -> runCommand d command)) `catch` desktopError
