@@ -111,6 +111,32 @@ private def finderQueries (bin : System.FilePath) : IO Unit := do
   let found ← parse (← success (← invoke bin ["find", "--pid", pid, "--role", "application", "--limit", "1"]))
   check (!found.rows.isEmpty) "Finder find returned no elements"
 
+private def observeLaunch (bin : System.FilePath) (pid : UInt32) : Nat → IO Unit
+  | 0 => fail s!"launched browser pid={pid} showed no window"
+  | attempts + 1 => do
+    let out ← invoke bin ["find", "--pid", toString pid, "--role", "window", "--depth", "1", "--limit", "1"]
+    if out.exitCode == 0 then
+      if !(← parse (← success out)).rows.isEmpty then return
+    else expectError out .stalePath
+    IO.sleep 20
+    observeLaunch bin pid attempts
+
+private def launchQueries (bin : System.FilePath) : IO Unit := do
+  let browser ← fixtureBrowser
+  let profile ← IO.FS.createTempDir
+  try
+    let child ← IO.Process.spawn {
+      cmd := browser.toString
+      args := #[s!"--user-data-dir={profile}", "--no-first-run", "--no-default-browser-check",
+        "--disable-extensions", "--test-type", "about:blank"]
+      stdin := .null, stdout := .null, stderr := .null
+    }
+    let exit ← IO.asTask child.wait .dedicated
+    try observeLaunch bin child.pid 500
+    finally stopChild child exit
+  finally
+    warnCleanup s!"remove browser profile {profile}" (IO.FS.removeDirAll profile)
+
 private def findSubtree (session : Session) (path : ElementPath) : IO Outline :=
   find session ["--under", toString path, "--depth", "64", "--limit", "10000"]
 
@@ -744,6 +770,25 @@ private def advertisedActions (session : Session) : IO Unit := do
       if command == .showMenu then okOnly (← chrome session ["key", "--key", "Escape"])
     | none => IO.println s!"SKIP {command} success: Chrome fixture did not advertise the action"
 
+private def fixtureTests (session : Session) (witnessTest : Test) : List Test := [
+  ⟨"Render tree fields, paths, and indentation", outlines session⟩,
+  ⟨"Filter by exact ID and role, including the search root", searches session⟩,
+  ⟨"Exit successfully with no output when find has no matches", findNoMatches session⟩,
+  ⟨"Find focused elements within the requested depth", findFocused session⟩,
+  ⟨"Emit no output when the subtree has no focused elements", findWithoutFocused session⟩,
+  ⟨"Report truncation only when a limit omits elements", limits session⟩,
+  ⟨"Reuse emitted paths and refuse a missing path", roundTrip session⟩,
+  ⟨"Preserve whitespace, option-like text, and empty input", exactInput session⟩,
+  ⟨"Handle multiline input with the available platform methods", multilineInput session⟩,
+  ⟨"Activate the browser before entering text after the editor takes focus", foreground session⟩,
+  ⟨"Stop typing when the target field loses focus", inputLosesFocus session⟩,
+  witnessTest,
+  ⟨"Move the pointer without pressing", hover session⟩,
+  ⟨"Require a matching focused draft in the foreground for press and key", draftGuards session⟩,
+  ⟨"Allow press only when the description matches", pressChecks session⟩,
+  ⟨"Hide password values and refuse input to password fields", password session⟩
+]
+
 def run (bin : System.FilePath) (smoke := false) : IO (List TestName) := do
   let addresses ← loadAddresses
   withStand addresses.primary .left fun stand => do
@@ -762,26 +807,10 @@ def run (bin : System.FilePath) (smoke := false) : IO (List TestName) := do
     ] else if System.Platform.isLinux then [
       ⟨"Type Latin text and input Unicode while preserving occupied X11 keycodes and layout", linuxTextEntry session⟩
     ] else if System.Platform.isOSX then [
-      ⟨"Return accessible elements from tree and find by Finder PID", finderQueries bin⟩
+      ⟨"Return accessible elements from tree and find by Finder PID", finderQueries bin⟩,
+      ⟨"Find the window of a launching browser without a timeout", launchQueries bin⟩
     ] else []
-    runTests ([
-      ⟨"Render tree fields, paths, and indentation", outlines session⟩,
-      ⟨"Filter by exact ID and role, including the search root", searches session⟩,
-      ⟨"Exit successfully with no output when find has no matches", findNoMatches session⟩,
-      ⟨"Find focused elements within the requested depth", findFocused session⟩,
-      ⟨"Emit no output when the subtree has no focused elements", findWithoutFocused session⟩,
-      ⟨"Report truncation only when a limit omits elements", limits session⟩,
-      ⟨"Reuse emitted paths and refuse a missing path", roundTrip session⟩,
-      ⟨"Preserve whitespace, option-like text, and empty input", exactInput session⟩,
-      ⟨"Handle multiline input with the available platform methods", multilineInput session⟩,
-      ⟨"Activate the browser before entering text after the editor takes focus", foreground session⟩,
-      ⟨"Stop typing when the target field loses focus", inputLosesFocus session⟩,
-      witnessTest,
-      ⟨"Move the pointer without pressing", hover session⟩,
-      ⟨"Require a matching focused draft in the foreground for press and key", draftGuards session⟩,
-      ⟨"Allow press only when the description matches", pressChecks session⟩,
-      ⟨"Hide password values and refuse input to password fields", password session⟩
-    ] ++ clipboardTests ++ platformTests ++ [
+    runTests (fixtureTests session witnessTest ++ clipboardTests ++ platformTests ++ [
       ⟨"Match NFC and NFD forms of the same focused draft", equivalentDrafts session⟩,
       ⟨"Scroll at the element center and return its path", scroll session⟩,
       ⟨"Return exact success responses for permission, type, key, and click", actionResponses session⟩,

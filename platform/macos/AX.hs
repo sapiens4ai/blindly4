@@ -1,5 +1,6 @@
 module AX where
 
+import Control.Concurrent (threadDelay)
 import Control.Monad (filterM, unless, when)
 import Control.Monad.IO.Class (liftIO)
 import Control.Monad.Trans.Except (except, throwE)
@@ -8,6 +9,7 @@ import Data.Maybe (fromMaybe, isJust, isNothing)
 import qualified Data.Text as Text
 import Foreign (Ptr, Storable, alloca, nullPtr, peek)
 import Foreign.C.Types (CInt)
+import GHC.Clock (getMonotonicTime)
 
 import Core hiding (validPid)
 import qualified Core (validPid)
@@ -18,6 +20,13 @@ data Node = Node { elementRef :: Ref, isRoot :: Bool }
 
 data AXOp = Reading | Writing | Acting
   deriving (Eq)
+
+newtype Seconds = Seconds Double
+  deriving (Eq, Ord)
+
+messagingTimeout, unreadyPoll :: Seconds
+messagingTimeout = Seconds 2
+unreadyPoll = Seconds 0.02
 
 pattern AXSuccess, AXIllegalArgument, AXInvalidUIElement, AXCannotComplete :: CInt
 pattern AXSuccess = 0
@@ -47,13 +56,26 @@ runningApplication pid = do
 appRoot :: Pid -> Blind Ref
 appRoot pid = do
   _ <- liftIO (runningApplication pid) >>= orRefuse (stale Nothing)
-  created "AXUIElementCreateApplication" (axCreateApplication (fromIntegral (pidInt pid)))
+  root <- created "AXUIElementCreateApplication" (axCreateApplication (fromIntegral (pidInt pid)))
+  root <$ copyAttribute root roleAttribute
 
 readAX :: Storable a => Maybe Ref -> (Ptr a -> IO CInt) -> Blind (Maybe a)
 readAX node call = do
-  (status, result) <- liftIO (peekStatus call)
+  (status, result) <- liftIO (answered node call)
   unless (absentError status) (checkAX Reading node status)
   pure result
+
+answered :: Storable a => Maybe Ref -> (Ptr a -> IO CInt) -> IO (CInt, Maybe a)
+answered node call = getMonotonicTime >>= attempt
+  where
+    attempt started = do
+      result@(status, _) <- peekStatus call
+      elapsed <- subtract started <$> getMonotonicTime
+      retry <- if status /= AXCannotComplete || Seconds (elapsed + pause) >= messagingTimeout
+        then pure False else maybe (pure True) live node
+      if retry then threadDelay (round (pause * 1000000)) *> attempt started else pure result
+    live element = elementPid element >>= maybe (pure False) (fmap isJust . runningApplication)
+    Seconds pause = unreadyPoll
 
 readDiscovery :: Storable a => (Ptr a -> IO CInt) -> Blind (CInt, Maybe a)
 readDiscovery call = do
@@ -106,7 +128,7 @@ discoveryAttribute node name = createString name >>= readDiscovery . axCopyAttri
 
 roleInfo :: Ref -> Blind (Maybe Text, Bool)
 roleInfo node = do
-  (_, roleRef) <- discoveryAttribute node "AXRole"
+  (_, roleRef) <- discoveryAttribute node roleAttribute
   role <- liftIO (maybe (pure Nothing) readString roleRef)
   (status, result) <- discoveryAttribute node "AXSubrole"
   if status /= AXSuccess && not (absentError status)
@@ -118,10 +140,11 @@ roleInfo node = do
           malformed = isJust subroleRef && isNothing subrole
       pure (role, secure || role == Just textField && malformed)
 
-textField, secureTextField, appRole, valueAttribute, focusedAttribute :: Text
+textField, secureTextField, appRole, roleAttribute, valueAttribute, focusedAttribute :: Text
 textField = "AXTextField"
 secureTextField = "AXSecureTextField"
 appRole = "AXApplication"
+roleAttribute = "AXRole"
 valueAttribute = "AXValue"
 focusedAttribute = "AXFocused"
 
@@ -209,7 +232,7 @@ checkProperty ref = do
 settable :: Ref -> Blind Bool
 settable node = do
   attribute <- createString valueAttribute
-  (status, result) <- liftIO (peekStatus (axIsAttributeSettable node attribute))
+  (status, result) <- liftIO (answered (Just node) (axIsAttributeSettable node attribute))
   unless (status == AXAttributeUnsupported) (checkAX Reading (Just node) status)
   pure (maybe False (/= 0) result)
 

@@ -16,7 +16,8 @@ withSystem action = ExceptT $ bracket objcAutoreleasePoolPush popPool $ \pool ->
   ensure (pool /= nullPtr) (unexpected "objc_autoreleasePoolPush")
   confirm "NSApplicationLoad" nsApplicationLoad
   system <- created "AXUIElementCreateSystemWide" axCreateSystemWide
-  status <- liftIO (axSetMessagingTimeout system 2)
+  let AX.Seconds limit = AX.messagingTimeout
+  status <- liftIO (axSetMessagingTimeout system (realToFrac limit))
   ensure (status == AX.AXSuccess) (unexpected "AXUIElementSetMessagingTimeout")
   mode <- created "kCFRunLoopDefaultMode" (peek cfRunLoopDefaultMode)
   loop <- created "CFRunLoopGetMain" cfRunLoopGetMain
