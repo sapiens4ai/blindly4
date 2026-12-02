@@ -173,7 +173,7 @@ query = Query <$> opt (OptName "--title") (ArgLabel "T") Right
   <*> number (OptName "--limit") limitBound limitDefault
 
 draftCheck :: OptName -> Parser (Maybe DraftCheck)
-draftCheck name = check paired ((,) <$> opt name (ArgLabel "P") parsePath <*> opt valueName (ArgLabel "T") mkDraft)
+draftCheck name = check paired ((,) <$> opt name (ArgLabel "P") parsePath <*> textOption valueName (ArgLabel "T") mkDraft)
   where
     valueName = OptName "--require-value"
     paired (Nothing, Nothing) = Right Nothing
@@ -187,16 +187,18 @@ number :: OptName -> Bound -> Count -> Parser Count
 number name bounds value = def name (ArgLabel "N") value (Text.pack . show . countInt) (decimal >=> mkCount bounds)
 
 text :: (Text -> Either Text a) -> Parser a
-text validate = Parser (docs, parse >=> resolve)
+text = check (maybe (Left "Supply --text or --text-file") Right) . textOption (OptName "--text") (ArgLabel "T")
+
+textOption :: OptName -> ArgLabel -> (Text -> Either Text a) -> Parser (Maybe a)
+textOption inline label validate = Parser (docs, parse >=> traverse resolve)
   where
-    inline = OptName "--text"
-    file = OptName "--text-file"
-    Parser (docs, parse) = check exactlyOne
-      ((,) <$> opt inline (ArgLabel "T") (Right . InlineText) <*> opt file (ArgLabel "F") (Right . TextFile . Text.unpack))
-    exactlyOne = \case
-      (Just source, Nothing) -> Right source
-      (Nothing, Just source) -> Right source
-      _ -> Left ("Supply exactly one of " <> optNameText inline <> " or " <> optNameText file)
+    file = OptName (optNameText inline <> "-file")
+    Parser (docs, parse) = check atMostOne
+      ((,) <$> opt inline label (Right . InlineText) <*> opt file (ArgLabel "F") (Right . TextFile . Text.unpack))
+    atMostOne = \case
+      (Just _, Just _) -> Left ("Supply only one of " <> optNameText inline <> " or " <> optNameText file)
+      (Just source, Nothing) -> Right (Just source)
+      (Nothing, source) -> Right source
     resolve = \case
       InlineText value -> except (readOption inline validate value)
       TextFile path -> withExceptT (invalidValue file) (readTextFile path >>= except . validate)
